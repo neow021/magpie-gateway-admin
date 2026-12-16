@@ -52,12 +52,23 @@ function portOf(options) {
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : 3478;
 }
 
+function applyOptions(options) {
+  if (!options || typeof options !== "object") return;
+  if (typeof options.allowSecretCopy === "boolean") {
+    process.env.MAGPIE_ADMIN_ALLOW_SECRET_COPY = options.allowSecretCopy ? "1" : "0";
+  }
+  if (Number.isInteger(Number(options.maxBackups))) {
+    process.env.MAGPIE_ADMIN_MAX_BACKUPS = String(Number(options.maxBackups));
+  }
+}
+
 // 默认端口先起：页面跳转不等 server() 的调用。
 ensure(3478).catch(() => {});
 
 export default {
   id: "magpie-gateway-admin",
   server: async (_input, options) => {
+    applyOptions(options);
     const want = portOf(options);
     if (!listening) {
       await ensure(want).catch(() => null);

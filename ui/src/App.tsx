@@ -19,10 +19,14 @@ import TemplatesView from "./views/TemplatesView";
 import UsageView from "./views/UsageView";
 import {
   BatchModal,
+  BulkGroupModal,
+  BulkLimitsModal,
+  BulkTemplateModal,
   ConfirmModal,
   CopyModal,
   DetailModal,
   ExportModal,
+  GroupsModal,
   IssuedModal,
   KeyModal,
   TemplateModal,
@@ -36,7 +40,15 @@ const { Text } = Typography;
 
 // 健康状态标签点开后的解释：出了问题要能看到路径、原因和下一步，
 // 而不是只有一个红点。
-function HealthPanel({ health, onRecheck }: { health: Health; onRecheck(): void }) {
+function HealthPanel({
+  health,
+  onRecheck,
+  onClearExports,
+}: {
+  health: Health;
+  onRecheck(): void;
+  onClearExports(): void;
+}) {
   return (
     <div style={{ maxWidth: 400, fontSize: 12, lineHeight: 1.9 }}>
       <div>
@@ -60,6 +72,17 @@ function HealthPanel({ health, onRecheck }: { health: Health; onRecheck(): void 
       ) : null}
       <div>
         备份目录：<Text code>{health.backupsDir || "—"}</Text>
+      </div>
+      <div>
+        导出文件：{health.exportsCount ?? 0} 个
+        {(health.exportsCount ?? 0) > 0 ? (
+          <Button type="link" size="small" danger onClick={onClearExports} style={{ paddingInline: 6 }}>
+            清空导出
+          </Button>
+        ) : null}
+      </div>
+      <div>
+        复制已有明文：{health.allowSecretCopy === false ? "已禁用" : "允许"}
       </div>
       <div>
         magpie：<Text code>{health.cli?.path || "找不到"}</Text>
@@ -96,22 +119,29 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "templates", label: "模板" },
 ];
 
-// 成员入口：magpie 网关自带 key 页面，团队用自己的 key 登录即可，这里只做说明。
-function MemberPanel() {
+// 成员入口：magpie 网关自带 key 页面，优先展示 MAGPIE_PUBLIC_URL 拼出的真实地址。
+function MemberPanel({ meUrl, onCopy }: { meUrl?: string; onCopy(text: string): void }) {
+  const displayUrl = meUrl || "http://<运行 magpie 的机器>:3425/me";
   return (
-    <div style={{ maxWidth: 380, fontSize: 12, lineHeight: 1.9 }}>
+    <div style={{ maxWidth: 400, fontSize: 12, lineHeight: 1.9 }}>
       <div style={{ marginBottom: 4 }}>
-        团队成员的入口是<Text strong>网关地址下的 /me</Text>，例如
-        <Text code>http://&lt;运行 magpie 的机器&gt;:3425/me</Text>。
+        团队成员的入口是<Text strong>网关地址下的 /me</Text>：
+      </div>
+      <div style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <Text code>{displayUrl}</Text>
+        {meUrl ? (
+          <Button size="small" onClick={() => onCopy(meUrl)}>
+            复制地址
+          </Button>
+        ) : null}
       </div>
       <div>
         他们输入自己的 key 后可以看到额度、今日/7 天/30 天用量、可调用的模型，以及 Claude Code、Codex
-        等客户端的配置片段。地址可以在 magpie 的 Gateway → Gateway keys 里复制（共享到局域网或配好
-        MAGPIE_PUBLIC_URL 后显示）。
+        等客户端的配置片段。
       </div>
       <div style={{ marginTop: 6 }}>
         <Text type="secondary">
-          这个插件只给管理员用：发 key、限额和用量看板都在本机管理页里。
+          这个插件只给管理员用：发 key、分组、限额和用量看板都在本机管理页里。
         </Text>
       </div>
     </div>
@@ -127,6 +157,7 @@ export default function Shell() {
   const period = useShell((s) => s.period);
   const setPeriod = useShell((s) => s.setPeriod);
   const keys = useShell((s) => s.keys);
+  const keyGroups = useShell((s) => s.keyGroups);
   const templates = useShell((s) => s.templates);
   const catalog = useShell((s) => s.catalog);
   const health = useShell((s) => s.health);
@@ -141,6 +172,10 @@ export default function Shell() {
   const keyOpen = useShell((s) => s.keyOpen);
   const batchOpen = useShell((s) => s.batchOpen);
   const batchTemplateId = useShell((s) => s.batchTemplateId);
+  const groupsOpen = useShell((s) => s.groupsOpen);
+  const bulkLimitsIds = useShell((s) => s.bulkLimitsIds);
+  const bulkTemplateIds = useShell((s) => s.bulkTemplateIds);
+  const bulkGroupIds = useShell((s) => s.bulkGroupIds);
   const issued = useShell((s) => s.issued);
   const detail = useShell((s) => s.detail);
   const tplDialog = useShell((s) => s.tplDialog);
@@ -200,8 +235,14 @@ export default function Shell() {
     );
   }
 
+  const allowSecretCopy = health?.allowSecretCopy !== false;
+
   const panel = health ? (
-    <HealthPanel health={health} onRecheck={recheck} />
+    <HealthPanel
+      health={health}
+      onRecheck={recheck}
+      onClearExports={() => void useShell.getState().clearExports()}
+    />
   ) : (
     <div style={{ maxWidth: 340, fontSize: 12, lineHeight: 1.8 }}>
       连不上本地管理服务。它可能刚重启过。
@@ -242,7 +283,12 @@ export default function Shell() {
         {health ? (health.writable ? "密钥文件可写" : "密钥文件只读") : "文件状态未知"}
       </Tag>
     </Popover>,
-    <Popover key="member" title="成员入口" content={<MemberPanel />} trigger="click">
+    <Popover
+      key="member"
+      title="成员入口"
+      content={<MemberPanel meUrl={health?.meUrl} onCopy={(text) => void useShell.getState().copy(text)} />}
+      trigger="click"
+    >
       <Tag style={{ margin: 0, cursor: "pointer" }}>成员入口 · /me</Tag>
     </Popover>,
   ];
@@ -278,6 +324,8 @@ export default function Shell() {
         {tab === "keys" ? (
           <KeysView
             keys={keys}
+            keyGroups={keyGroups}
+            allowSecretCopy={allowSecretCopy}
             period={period}
             loading={loading}
             warning={warning}
@@ -287,6 +335,7 @@ export default function Shell() {
             onPeriod={setPeriod}
             onNew={() => useShell.getState().openKey()}
             onBatch={() => useShell.getState().openBatch()}
+            onManageGroups={() => useShell.getState().openGroups()}
             onExport={() => void useShell.getState().exportKeys()}
             onRefresh={() => void useShell.getState().refreshKeys()}
             onCopy={(key) => void useShell.getState().copySecretById(key.id)}
@@ -298,6 +347,9 @@ export default function Shell() {
               useShell.getState().setUsageCallerKey(key.id);
             }}
             onBulk={(action, ids) => useShell.getState().bulkAction(action, ids)}
+            onBulkLimits={(ids) => useShell.getState().openBulkLimits(ids)}
+            onBulkTemplate={(ids) => useShell.getState().openBulkTemplate(ids)}
+            onBulkGroup={(ids) => useShell.getState().openBulkGroup(ids)}
           />
         ) : null}
         {tab === "usage" ? <UsageView /> : null}
@@ -340,6 +392,8 @@ export default function Shell() {
       <DetailModal
         open={!!detail}
         record={detail}
+        keyGroups={keyGroups}
+        allowSecretCopy={allowSecretCopy}
         onClose={() => useShell.getState().closeDetail()}
         onSave={useShell.getState().saveDetail}
         onRotate={() => void useShell.getState().rotateKey()}
@@ -348,6 +402,34 @@ export default function Shell() {
         onCopySecret={() => void useShell.getState().copySecret()}
         providers={catalog.providers || []}
         groups={groups}
+      />
+      <GroupsModal
+        open={groupsOpen}
+        groups={keyGroups}
+        keys={keys}
+        onClose={() => useShell.getState().closeGroups()}
+        onSave={useShell.getState().saveGroup}
+        onDelete={useShell.getState().deleteGroup}
+      />
+      <BulkLimitsModal
+        open={!!bulkLimitsIds?.length}
+        count={bulkLimitsIds?.length || 0}
+        onClose={() => useShell.getState().closeBulkLimits()}
+        onSubmit={(limits) => useShell.getState().bulkSetLimits(bulkLimitsIds || [], limits)}
+      />
+      <BulkTemplateModal
+        open={!!bulkTemplateIds?.length}
+        count={bulkTemplateIds?.length || 0}
+        templates={templates}
+        onClose={() => useShell.getState().closeBulkTemplate()}
+        onSubmit={(templateId) => useShell.getState().bulkApplyTemplate(bulkTemplateIds || [], templateId)}
+      />
+      <BulkGroupModal
+        open={!!bulkGroupIds?.length}
+        count={bulkGroupIds?.length || 0}
+        groups={keyGroups}
+        onClose={() => useShell.getState().closeBulkGroup()}
+        onSubmit={(groupId) => useShell.getState().bulkAssignGroup(bulkGroupIds || [], groupId)}
       />
       <TemplateModal
         open={!!tplDialog}

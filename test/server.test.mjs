@@ -613,4 +613,89 @@ describe("server", () => {
     const { status } = await call("/api/export?period=7d");
     expect(status).toBe(405);
   });
+
+  test("index HTML never reflects CORS Origin: null", async () => {
+    const res = await fetch(`http://127.0.0.1:${server.port}/`, {
+      headers: { origin: "null" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  test("groups API, prefix auto-grouping, bulk limits/group, allowSecretCopy, and exports cleanup", async () => {
+    const prevPublicUrl = process.env.MAGPIE_PUBLIC_URL;
+    const prevAllowCopy = process.env.MAGPIE_ADMIN_ALLOW_SECRET_COPY;
+    process.env.MAGPIE_PUBLIC_URL = "https://gateway.example.com/";
+    try {
+      const h1 = await call("/api/health");
+      expect(h1.status).toBe(200);
+      expect(h1.body.meUrl).toBe("https://gateway.example.com/me");
+      expect(h1.body.allowSecretCopy).toBe(true);
+
+      // 创建分组（带自动前缀）
+      const gRes = await call("/api/groups", {
+        method: "POST",
+        body: { name: "Team A", color: "blue", prefixes: ["team-a-"], note: "Team A 节点" },
+      });
+      expect(gRes.status).toBe(200);
+      const gid = gRes.body.group.id;
+
+      // 创建两把 key：一把匹配前缀，一把不匹配
+      const k1 = await call("/api/keys", { method: "POST", body: { name: "team-a-app" } });
+      const k2 = await call("/api/keys", { method: "POST", body: { name: "misc-box" } });
+      expect(k1.status).toBe(200);
+      expect(k2.status).toBe(200);
+      const id1 = k1.body.keys[0].id;
+      const id2 = k2.body.keys[0].id;
+
+      const list1 = await call("/api/keys?usage=off");
+      const row1 = list1.body.keys.find((k) => k.id === id1);
+      const row2 = list1.body.keys.find((k) => k.id === id2);
+      expect(row1.groupId).toBe(gid);
+      expect(row1.autoGrouped).toBe(true);
+      expect(row2.groupId).toBe("");
+
+      // 批量归组 + 批量设限额
+      const bg = await call("/api/keys/bulk", {
+        method: "POST",
+        body: { action: "group", ids: [id2], groupId: gid },
+      });
+      expect(bg.status).toBe(200);
+      const bl = await call("/api/keys/bulk", {
+        method: "POST",
+        body: { action: "limits", ids: [id1, id2], limits: [{ period: "day", cost: 100, tokens: 0 }] },
+      });
+      expect(bl.status).toBe(200);
+      expect(bl.body.succeeded).toEqual([id1, id2]);
+
+      const list2 = await call("/api/keys?usage=off");
+      const row2After = list2.body.keys.find((k) => k.id === id2);
+      expect(row2After.groupId).toBe(gid);
+      expect(row2After.autoGrouped).toBe(false);
+      expect(row2After.limits[0].cost).toBe(100);
+
+      // 禁用 allowSecretCopy 时返回 403
+      process.env.MAGPIE_ADMIN_ALLOW_SECRET_COPY = "0";
+      const sec = await call(`/api/keys/${id1}/secret`);
+      expect(sec.status).toBe(403);
+
+      // 清空导出文件
+      const expBefore = await call("/api/exports");
+      expect(expBefore.status).toBe(200);
+      expect(expBefore.body.count).toBeGreaterThan(0);
+      const expDel = await call("/api/exports", { method: "DELETE" });
+      expect(expDel.status).toBe(200);
+      const expAfter = await call("/api/exports");
+      expect(expAfter.body.count).toBe(0);
+
+      // 清理测试分组
+      const delG = await call(`/api/groups/${gid}`, { method: "DELETE" });
+      expect(delG.status).toBe(200);
+    } finally {
+      if (prevPublicUrl === undefined) delete process.env.MAGPIE_PUBLIC_URL;
+      else process.env.MAGPIE_PUBLIC_URL = prevPublicUrl;
+      if (prevAllowCopy === undefined) delete process.env.MAGPIE_ADMIN_ALLOW_SECRET_COPY;
+      else process.env.MAGPIE_ADMIN_ALLOW_SECRET_COPY = prevAllowCopy;
+    }
+  });
 });

@@ -9,9 +9,11 @@ import {
   InputNumber,
   Modal,
   Row,
+  Segmented,
   Select,
   Space,
   Table,
+  Tag,
   Tooltip,
   Typography,
 } from "antd";
@@ -25,8 +27,10 @@ import type {
   BatchPayload,
   CatalogModel,
   IssuedKey,
+  KeyGroup,
   KeyPayload,
   KeyRow,
+  Limit,
   LimitRow,
   Template,
   TemplateItem,
@@ -591,6 +595,8 @@ export function IssuedModal({ open, keys, onClose, onCopy, onExport }: IssuedPro
 interface DetailProps extends CommonProps {
   open: boolean;
   record: KeyRow | null;
+  keyGroups: KeyGroup[];
+  allowSecretCopy: boolean;
   onClose(): void;
   onSave(body: KeyPayload): Promise<void>;
   onRotate(): void;
@@ -609,6 +615,9 @@ interface DetailForm {
   readOnly: boolean;
   quotas: boolean;
   issues: boolean;
+  groupId: string;
+  tags: string;
+  note: string;
 }
 
 function detailForm(key: KeyRow | null): DetailForm {
@@ -622,12 +631,17 @@ function detailForm(key: KeyRow | null): DetailForm {
     readOnly: !!key?.readOnly,
     quotas: !!key?.quotas,
     issues: !!key?.issues,
+    groupId: key?.manualGroupId || "",
+    tags: (key?.tags || []).join(", "),
+    note: key?.note || "",
   };
 }
 
 export function DetailModal({
   open,
   record,
+  keyGroups,
+  allowSecretCopy,
   onClose,
   onSave,
   onRotate,
@@ -676,6 +690,9 @@ export function DetailModal({
         accounts: form.accounts,
         quotas: form.quotas,
         issues: form.issues,
+        groupId: form.groupId,
+        tags: form.tags,
+        note: form.note,
         ...(isDefault ? {} : { name: form.name, off: form.off, readOnly: form.readOnly }),
       };
       // 没动到期时间就不发：已过期的 key 也能保存，日期不会被改写成过去。
@@ -710,7 +727,7 @@ export function DetailModal({
                 轮换密钥
               </Button>
             </Tooltip>
-            <Button onClick={onCopySecret}>复制密钥</Button>
+            {allowSecretCopy ? <Button onClick={onCopySecret}>复制密钥</Button> : null}
             <span style={{ flex: 1 }} />
             <Button onClick={requestClose}>关闭</Button>
             <Button type="primary" loading={busy} onClick={save}>
@@ -760,6 +777,61 @@ export function DetailModal({
           />
         </Col>
       </Row>
+
+      <Row gutter={12} style={{ marginTop: 12 }}>
+        <Col span={8}>
+          <Label hint={record.autoGrouped && !form.groupId ? `（当前自动归入：${record.groupName}）` : undefined}>
+            分组
+          </Label>
+          <Select
+            style={{ width: "100%" }}
+            value={form.groupId}
+            options={[
+              { value: "", label: record.autoGrouped ? `自动匹配（${record.groupName}）` : "不手动指定（按规则自动）" },
+              ...keyGroups.map((g) => ({ value: g.id, label: g.name })),
+            ]}
+            onChange={(v: string) => set({ groupId: v })}
+          />
+        </Col>
+        <Col span={8}>
+          <Label hint="（逗号分隔）">标签</Label>
+          <Input
+            value={form.tags}
+            placeholder="prod, claude"
+            onChange={(e) => set({ tags: e.target.value })}
+          />
+        </Col>
+        <Col span={8}>
+          <Label>备注</Label>
+          <Input
+            value={form.note}
+            maxLength={200}
+            placeholder="设备 / 用途说明"
+            onChange={(e) => set({ note: e.target.value })}
+          />
+        </Col>
+      </Row>
+
+      {(record.concurrency != null ||
+        record.sessions != null ||
+        record.tier ||
+        record.routing ||
+        record.redact !== undefined ||
+        record.admin ||
+        record.mcp?.length) ? (
+        <div style={{ marginTop: 12 }}>
+          <Label hint="（由 magpie 原生管理，保存时原样保留）">高级网关属性</Label>
+          <Space size={6} wrap>
+            {record.concurrency != null ? <Tag>并发: {record.concurrency}</Tag> : null}
+            {record.sessions != null ? <Tag>会话: {record.sessions}</Tag> : null}
+            {record.tier ? <Tag>层级: {record.tier}</Tag> : null}
+            {record.routing ? <Tag>路由: {record.routing}</Tag> : null}
+            {record.redact !== undefined ? <Tag>脱敏: {String(record.redact)}</Tag> : null}
+            {record.admin ? <Tag color="purple">Admin: {record.admin}</Tag> : null}
+            {record.mcp?.length ? <Tag>MCP: {record.mcp.join(", ")}</Tag> : null}
+          </Space>
+        </div>
+      ) : null}
 
       <div style={{ marginTop: 14 }}>
         <Label>限额</Label>
@@ -1164,6 +1236,782 @@ export function ExportModal({
         showIcon
         message="沙箱页面不能直接下载文件。可以复制上面的路径，在 Finder 里按 ⌘⇧G 打开。"
       />
+    </Modal>
+  );
+}
+
+// ---------- 分组管理 ----------
+
+const GROUP_COLORS = [
+  { value: "blue", label: "蓝" },
+  { value: "cyan", label: "青" },
+  { value: "geekblue", label: "深蓝" },
+  { value: "purple", label: "紫" },
+  { value: "green", label: "绿" },
+  { value: "gold", label: "金" },
+  { value: "orange", label: "橙" },
+  { value: "volcano", label: "红橙" },
+  { value: "magenta", label: "品红" },
+  { value: "default", label: "灰" },
+];
+
+// 与后端 lib/groups.mjs 对齐的轻量规则预览解析器
+function splitPreviewRules(input: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inRegex = false;
+  let braceDepth = 0;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "\n" || ch === "\r") {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      inRegex = false;
+      braceDepth = 0;
+      escaped = false;
+      continue;
+    }
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "/" && cur.trim() === "") {
+      inRegex = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "/" && inRegex) {
+      inRegex = false;
+      cur += ch;
+      continue;
+    }
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+    if (ch === "," && !inRegex && braceDepth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+type RuleOp = "startsWith" | "contains" | "endsWith" | "equals" | "regex";
+
+interface RuleDraft {
+  uid: number;
+  op: RuleOp;
+  value: string;
+}
+
+const RULE_OP_OPTIONS: { value: RuleOp; label: string; placeholder: string }[] = [
+  { value: "startsWith", label: "名称开头是", placeholder: "如 team-a- 或 bot-" },
+  { value: "contains", label: "名称包含", placeholder: "如 prod 或 staging" },
+  { value: "endsWith", label: "名称结尾是", placeholder: "如 -cli 或 -dev" },
+  { value: "equals", label: "名称完全等于", placeholder: "如 workstation-01" },
+  { value: "regex", label: "正则 / 通配 (高级)", placeholder: "如 /^srv\\d+-/i 或 re:-(cli|bot)$" },
+];
+
+function parseRuleToDraft(raw: string, uid: number): RuleDraft {
+  const s = raw.trim();
+  if (s.startsWith("re:") || (s.startsWith("/") && s.length >= 2 && s.lastIndexOf("/") > 0)) {
+    return { uid, op: "regex", value: s };
+  }
+  if (s.startsWith("=")) {
+    return { uid, op: "equals", value: s.slice(1).trim() };
+  }
+  if (s.startsWith("*") && s.endsWith("*") && s.length >= 3 && !s.slice(1, -1).includes("*") && !s.includes("?")) {
+    return { uid, op: "contains", value: s.slice(1, -1) };
+  }
+  if (s.startsWith("*") && s.length >= 2 && !s.slice(1).includes("*") && !s.includes("?")) {
+    return { uid, op: "endsWith", value: s.slice(1) };
+  }
+  if (s.includes("*") || s.includes("?")) {
+    return { uid, op: "regex", value: s };
+  }
+  return { uid, op: "startsWith", value: s };
+}
+
+function serializeRuleDraft(d: RuleDraft): string {
+  const v = d.value.trim();
+  if (!v) return "";
+  switch (d.op) {
+    case "startsWith":
+      return v;
+    case "contains":
+      return `*${v.replace(/^\*+|\*+$/g, "")}*`;
+    case "endsWith":
+      return `*${v.replace(/^\*+/, "")}`;
+    case "equals":
+      return `=${v.replace(/^=/, "")}`;
+    case "regex":
+      return v;
+  }
+}
+
+interface SuggestedRule {
+  op: RuleOp;
+  value: string;
+  rule: string;
+  label: string;
+  count: number;
+}
+
+// 从现有 key 名称中自动发现高频前缀和后缀，供小白一键点选
+function suggestRulesFromKeys(keys: KeyRow[]): SuggestedRule[] {
+  const names = keys.map((k) => (k.name || "").trim()).filter(Boolean);
+  if (names.length < 2) return [];
+  const prefixCounts = new Map<string, number>();
+  const suffixCounts = new Map<string, number>();
+
+  for (const name of names) {
+    const parts = name.split(/[-_]/).filter(Boolean);
+    if (parts.length >= 2) {
+      const p1 = `${parts[0]}-`;
+      if (name.toLowerCase().startsWith(p1.toLowerCase())) {
+        prefixCounts.set(p1, (prefixCounts.get(p1) || 0) + 1);
+      }
+      if (parts.length >= 3) {
+        const p2 = `${parts[0]}-${parts[1]}-`;
+        if (name.toLowerCase().startsWith(p2.toLowerCase())) {
+          prefixCounts.set(p2, (prefixCounts.get(p2) || 0) + 1);
+        }
+      }
+      const last = `-${parts[parts.length - 1]}`;
+      if (parts[parts.length - 1].length >= 2 && name.toLowerCase().endsWith(last.toLowerCase())) {
+        suffixCounts.set(last, (suffixCounts.get(last) || 0) + 1);
+      }
+    }
+  }
+
+  // 如果更具体的前缀（如 team-a-us-）和短前缀（team-a-）命中数相同，优先保留更具体的
+  const prefixes = [...prefixCounts.entries()]
+    .filter(([, c]) => c >= 2)
+    .filter(([p, c]) => {
+      for (const [other, oc] of prefixCounts.entries()) {
+        if (other !== p && other.startsWith(p) && oc === c) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 6)
+    .map<SuggestedRule>(([v, count]) => ({
+      op: "startsWith",
+      value: v,
+      rule: v,
+      label: `开头是 ${v}`,
+      count,
+    }));
+
+  const suffixes = [...suffixCounts.entries()]
+    .filter(([, c]) => c >= 2)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4)
+    .map<SuggestedRule>(([v, count]) => ({
+      op: "endsWith",
+      value: v,
+      rule: `*${v}`,
+      label: `结尾是 ${v}`,
+      count,
+    }));
+
+  return [...prefixes, ...suffixes];
+}
+
+function previewMatchRules(
+  input: string,
+  keys: KeyRow[],
+): { matched: KeyRow[]; error: string; count: number } {
+  const rules = splitPreviewRules(input);
+  if (!rules.length) return { matched: [], error: "", count: 0 };
+  const matchers: ((name: string) => boolean)[] = [];
+  const validFlags = new Set(["i", "m", "s", "u"]);
+  for (const rule of rules) {
+    if (rule.startsWith("=")) {
+      const val = rule.slice(1).trim().toLowerCase();
+      if (!val) return { matched: [], error: "= 后面需要填写要完全匹配的名称", count: rules.length };
+      matchers.push((name) => name.toLowerCase() === val);
+    } else if (rule.startsWith("re:")) {
+      const pattern = rule.slice(3);
+      if (!pattern) return { matched: [], error: "re: 后面需要填写正则表达式", count: rules.length };
+      try {
+        const re = new RegExp(pattern, "i");
+        matchers.push((name) => re.test(name));
+      } catch (e) {
+        return { matched: [], error: `正则有误（${rule}）：${e instanceof Error ? e.message : String(e)}`, count: rules.length };
+      }
+    } else if (rule.startsWith("/") && rule.length >= 2 && rule.lastIndexOf("/") > 0) {
+      const last = rule.lastIndexOf("/");
+      const pattern = rule.slice(1, last);
+      const flags = rule.slice(last + 1);
+      if (!pattern) return { matched: [], error: `正则不能为空：${rule}`, count: rules.length };
+      for (const f of flags) {
+        if (!validFlags.has(f)) {
+          return { matched: [], error: `不支持的正则标志 "${f}"（仅支持 i/m/s/u）`, count: rules.length };
+        }
+      }
+      try {
+        const re = new RegExp(pattern, flags);
+        matchers.push((name) => re.test(name));
+      } catch (e) {
+        return { matched: [], error: `正则有误（${rule}）：${e instanceof Error ? e.message : String(e)}`, count: rules.length };
+      }
+    } else if (rule.includes("*") || rule.includes("?")) {
+      const escaped = rule.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+      const re = new RegExp(`^${escaped}$`, "i");
+      matchers.push((name) => re.test(name));
+    } else {
+      const lower = rule.toLowerCase();
+      matchers.push((name) => name.toLowerCase().startsWith(lower));
+    }
+  }
+  const matched = keys.filter((k) => k.name && matchers.some((fn) => fn(k.name)));
+  return { matched, error: "", count: rules.length };
+}
+
+function formatRuleBadge(rule: string): { label: string; kind?: string } {
+  const s = rule.trim();
+  if (s.startsWith("re:") || (s.startsWith("/") && s.lastIndexOf("/") > 0)) {
+    return { label: s, kind: "正则" };
+  }
+  if (s.startsWith("=")) {
+    return { label: `等于 ${s.slice(1).trim()}` };
+  }
+  if (s.startsWith("*") && s.endsWith("*") && s.length >= 3 && !s.slice(1, -1).includes("*") && !s.includes("?")) {
+    return { label: `包含 ${s.slice(1, -1)}` };
+  }
+  if (s.startsWith("*") && s.length >= 2 && !s.slice(1).includes("*") && !s.includes("?")) {
+    return { label: `结尾是 ${s.slice(1)}` };
+  }
+  if (s.includes("*") || s.includes("?")) {
+    return { label: s, kind: "通配" };
+  }
+  return { label: `开头是 ${s}` };
+}
+
+export function GroupsModal({
+  open,
+  groups,
+  keys,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  open: boolean;
+  groups: KeyGroup[];
+  keys: KeyRow[];
+  onClose(): void;
+  onSave(body: { id?: string; name: string; color: string; prefixes: string; note?: string }): Promise<void>;
+  onDelete(group: KeyGroup): Promise<void>;
+}) {
+  const [editingId, setEditingId] = React.useState("");
+  const [name, setName] = React.useState("");
+  const [color, setColor] = React.useState("blue");
+  const [ruleMode, setRuleMode] = React.useState<"simple" | "raw">("simple");
+  const nextUid = React.useRef(1);
+  const [drafts, setDrafts] = React.useState<RuleDraft[]>([{ uid: 0, op: "startsWith", value: "" }]);
+  const [prefixes, setPrefixes] = React.useState("");
+  const [note, setNote] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+
+  const syncFromDrafts = (next: RuleDraft[]) => {
+    setDrafts(next);
+    setPrefixes(next.map(serializeRuleDraft).filter(Boolean).join("\n"));
+  };
+
+  const syncFromRaw = (raw: string) => {
+    setPrefixes(raw);
+    const parsed = splitPreviewRules(raw).map((r) => parseRuleToDraft(r, nextUid.current++));
+    setDrafts(parsed.length ? parsed : [{ uid: nextUid.current++, op: "startsWith", value: "" }]);
+  };
+
+  const resetForm = () => {
+    setEditingId("");
+    setName("");
+    setColor("blue");
+    setRuleMode("simple");
+    setDrafts([{ uid: nextUid.current++, op: "startsWith", value: "" }]);
+    setPrefixes("");
+    setNote("");
+    setErr("");
+  };
+
+  React.useEffect(() => {
+    if (open) resetForm();
+  }, [open]);
+
+  const startEdit = (g: KeyGroup) => {
+    setEditingId(g.id);
+    setName(g.name);
+    setColor(g.color || "blue");
+    const raw = (g.prefixes || []).join("\n");
+    syncFromRaw(raw);
+    setNote(g.note || "");
+    setErr("");
+  };
+
+  const suggestions = React.useMemo(() => suggestRulesFromKeys(keys), [keys]);
+  const existingRulesSet = React.useMemo(() => new Set(splitPreviewRules(prefixes)), [prefixes]);
+  const preview = React.useMemo(() => previewMatchRules(prefixes, keys), [prefixes, keys]);
+
+  const addDraftRow = (op: RuleOp = "startsWith", value = "") => {
+    const cleaned = drafts.filter((d) => d.value.trim() !== "");
+    syncFromDrafts([...cleaned, { uid: nextUid.current++, op, value }]);
+  };
+
+  const applySuggestion = (s: SuggestedRule) => {
+    if (existingRulesSet.has(s.rule)) return;
+    addDraftRow(s.op, s.value);
+    if (!name.trim()) {
+      const cleanName = s.value.replace(/^[-_]+|[-_]+$/g, "");
+      if (cleanName) setName(cleanName);
+    }
+  };
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await onSave({ ...(editingId ? { id: editingId } : {}), name, color, prefixes, note });
+      resetForm();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="管理 Key 分组"
+      width={760}
+      onCancel={onClose}
+      destroyOnHidden
+      footer={<Button onClick={onClose}>关闭</Button>}
+    >
+      <div style={{ marginBottom: 12 }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          分组保存在插件自己的 groups.json 中，不改动 magpie 原生配置。直接选「开头是 / 包含 / 结尾是 / 完全等于」就能自动归组（满足任意一条即命中），也可以切到「高级文本」写正则。
+        </Text>
+      </div>
+
+      <Row gutter={8} align="bottom">
+        <Col span={8}>
+          <Label>{editingId ? "编辑分组名称" : "新分组名称"}</Label>
+          <Input value={name} maxLength={40} placeholder="如 Oracle VPS" onChange={(e) => setName(e.target.value)} />
+        </Col>
+        <Col span={5}>
+          <Label>颜色</Label>
+          <Select style={{ width: "100%" }} value={color} options={GROUP_COLORS} onChange={setColor} />
+        </Col>
+        <Col span={7}>
+          <Label>分组备注（可选）</Label>
+          <Input value={note} maxLength={200} placeholder="设备 / 用途说明" onChange={(e) => setNote(e.target.value)} />
+        </Col>
+        <Col span={4}>
+          <Space size={4}>
+            <Button type="primary" loading={busy} disabled={!!preview.error} onClick={submit}>
+              {editingId ? "更新" : "添加"}
+            </Button>
+            {editingId ? <Button onClick={resetForm}>取消</Button> : null}
+          </Space>
+        </Col>
+      </Row>
+
+      <div style={{ marginTop: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+          <Label hint="（满足任意一条即自动归入本组，留空则仅手动归组）">自动匹配规则</Label>
+          <Segmented
+            size="small"
+            value={ruleMode}
+            onChange={(v) => setRuleMode(v as "simple" | "raw")}
+            options={[
+              { value: "simple", label: "可视化向导" },
+              { value: "raw", label: "高级文本 / 正则" },
+            ]}
+          />
+        </div>
+
+        {ruleMode === "simple" ? (
+          <div>
+            {drafts.map((d, idx) => {
+              const meta = RULE_OP_OPTIONS.find((o) => o.value === d.op) || RULE_OP_OPTIONS[0];
+              return (
+                <div key={d.uid} className="rule-builder-row">
+                  <Select
+                    style={{ width: 168, flexShrink: 0 }}
+                    value={d.op}
+                    options={RULE_OP_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                    onChange={(nextOp: RuleOp) => {
+                      const next = drafts.map((item, i) => (i === idx ? { ...item, op: nextOp } : item));
+                      syncFromDrafts(next);
+                    }}
+                  />
+                  <Input
+                    value={d.value}
+                    placeholder={meta.placeholder}
+                    onChange={(e) => {
+                      const next = drafts.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item));
+                      syncFromDrafts(next);
+                    }}
+                  />
+                  <Button
+                    size="small"
+                    type="text"
+                    danger
+                    disabled={drafts.length === 1 && !d.value}
+                    onClick={() => {
+                      const next = drafts.filter((_, i) => i !== idx);
+                      syncFromDrafts(next.length ? next : [{ uid: nextUid.current++, op: "startsWith", value: "" }]);
+                    }}
+                  >
+                    移除
+                  </Button>
+                </div>
+              );
+            })}
+            <Space size={8} wrap style={{ marginTop: 2 }}>
+              <Button size="small" type="dashed" onClick={() => setDrafts([...drafts, { uid: nextUid.current++, op: "contains", value: "" }])}>
+                + 添加一条条件
+              </Button>
+              {suggestions.length > 0 ? (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  快捷推荐：
+                </Text>
+              ) : null}
+              {suggestions.map((s) => {
+                const used = existingRulesSet.has(s.rule);
+                return (
+                  <button
+                    key={s.rule}
+                    type="button"
+                    className="rule-suggest-chip"
+                    disabled={used}
+                    style={used ? { opacity: 0.4, cursor: "default" } : undefined}
+                    onClick={() => applySuggestion(s)}
+                  >
+                    <span>+ {s.label}</span>
+                    <span style={{ opacity: 0.6 }}>({s.count})</span>
+                  </button>
+                );
+              })}
+            </Space>
+          </div>
+        ) : (
+          <Input.TextArea
+            rows={3}
+            value={prefixes}
+            placeholder={"team-a-\n*prod*\n*-cli\n=workstation-01\n/^srv\\d+-/i"}
+            onChange={(e) => syncFromRaw(e.target.value)}
+          />
+        )}
+
+        {preview.error ? (
+          <div style={{ marginTop: 6 }}>
+            <Text type="danger" style={{ fontSize: 12 }}>
+              {preview.error}
+            </Text>
+          </div>
+        ) : preview.count > 0 ? (
+          <div style={{ marginTop: 6 }}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              实时预览：将命中 <Text strong>{preview.matched.length}</Text> 把 key
+              {preview.matched.length > 0
+                ? `（${preview.matched
+                    .slice(0, 6)
+                    .map((k) => k.name)
+                    .join("、")}${preview.matched.length > 6 ? "…" : ""}）`
+                : "（当前没有匹配到 key，可调整关键词）"}
+            </Text>
+          </div>
+        ) : null}
+      </div>
+      <Err text={err} />
+
+      <div style={{ marginTop: 16 }}>
+        <Table<KeyGroup>
+          rowKey="id"
+          size="small"
+          pagination={false}
+          dataSource={groups}
+          locale={{ emptyText: "还没有分组。上方点一个「快捷推荐」或填一条条件即可创建。" }}
+          columns={[
+            {
+              title: "分组",
+              dataIndex: "name",
+              render: (_, g) => (
+                <Space size={6}>
+                  <Tag color={g.color || "blue"} style={{ margin: 0 }}>
+                    {g.name}
+                  </Tag>
+                  {g.note ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {g.note}
+                    </Text>
+                  ) : null}
+                </Space>
+              ),
+            },
+            {
+              title: "自动匹配规则",
+              dataIndex: "prefixes",
+              render: (list: string[]) =>
+                list?.length ? (
+                  <Space size={4} wrap>
+                    {list.map((p) => {
+                      const b = formatRuleBadge(p);
+                      return (
+                        <Text key={p} code style={{ fontSize: 11 }}>
+                          {b.kind ? `[${b.kind}] ` : ""}
+                          {b.label}
+                        </Text>
+                      );
+                    })}
+                  </Space>
+                ) : (
+                  <Text type="secondary">仅手动归组</Text>
+                ),
+            },
+            {
+              title: "操作",
+              width: 110,
+              align: "right",
+              render: (_, g) => (
+                <Space size={2}>
+                  <Button type="link" size="small" onClick={() => startEdit(g)}>
+                    编辑
+                  </Button>
+                  <Button type="link" size="small" danger onClick={() => void onDelete(g)}>
+                    删除
+                  </Button>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- 批量设限额 ----------
+
+export function BulkLimitsModal({
+  open,
+  count,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  count: number;
+  onClose(): void;
+  onSubmit(limits: Limit[]): Promise<void>;
+}) {
+  const [limits, setLimits] = React.useState<LimitRow[]>(blankLimits);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+
+  React.useEffect(() => {
+    if (open) {
+      setLimits(blankLimits());
+      setBusy(false);
+      setErr("");
+    }
+  }, [open]);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await onSubmit(readLimits(limits));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={`批量设置限额（${count} 把 key）`}
+      width={600}
+      onCancel={onClose}
+      maskClosable={false}
+      destroyOnHidden
+      footer={
+        <Space>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={busy} onClick={submit}>
+            应用限额
+          </Button>
+        </Space>
+      }
+    >
+      <div style={{ marginBottom: 10 }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          会覆盖选中 key 的限额规则（保留相同周期窗口的起点）；全部填 0 或删空表示取消限额。
+        </Text>
+      </div>
+      <LimitEditor rows={limits} onChange={setLimits} />
+      <Err text={err} />
+    </Modal>
+  );
+}
+
+// ---------- 批量套模板 ----------
+
+export function BulkTemplateModal({
+  open,
+  count,
+  templates,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  count: number;
+  templates: TemplateItem[];
+  onClose(): void;
+  onSubmit(templateId: string): Promise<void>;
+}) {
+  const [templateId, setTemplateId] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+
+  React.useEffect(() => {
+    if (open) {
+      setTemplateId(templates[0]?.id || "");
+      setBusy(false);
+      setErr("");
+    }
+  }, [open, templates]);
+
+  const submit = async () => {
+    if (busy || !templateId) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await onSubmit(templateId);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={`批量套用模板（${count} 把 key）`}
+      width={460}
+      onCancel={onClose}
+      maskClosable={false}
+      destroyOnHidden
+      footer={
+        <Space>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={busy} disabled={!templateId} onClick={submit}>
+            应用模板
+          </Button>
+        </Space>
+      }
+    >
+      <Label>选择模板</Label>
+      <Select
+        style={{ width: "100%" }}
+        value={templateId}
+        placeholder="先在「模板」页创建一个模板"
+        options={templates.map((t) => ({ value: t.id, label: t.name }))}
+        onChange={setTemplateId}
+      />
+      <div style={{ marginTop: 8 }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          会按模板覆盖选中 key 的模型、限额、只读/余额/签发权限和上游账号。
+        </Text>
+      </div>
+      <Err text={err} />
+    </Modal>
+  );
+}
+
+// ---------- 批量归组 ----------
+
+export function BulkGroupModal({
+  open,
+  count,
+  groups,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  count: number;
+  groups: KeyGroup[];
+  onClose(): void;
+  onSubmit(groupId: string): Promise<void>;
+}) {
+  const [groupId, setGroupId] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+
+  React.useEffect(() => {
+    if (open) {
+      setGroupId(groups[0]?.id || "");
+      setBusy(false);
+      setErr("");
+    }
+  }, [open, groups]);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await onSubmit(groupId);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={`批量设置分组（${count} 把 key）`}
+      width={440}
+      onCancel={onClose}
+      maskClosable={false}
+      destroyOnHidden
+      footer={
+        <Space>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={busy} onClick={submit}>
+            保存分组
+          </Button>
+        </Space>
+      }
+    >
+      <Label>目标分组</Label>
+      <Select
+        style={{ width: "100%" }}
+        value={groupId}
+        options={[
+          { value: "", label: "清除手动分组（恢复按前缀自动匹配）" },
+          ...groups.map((g) => ({ value: g.id, label: g.name })),
+        ]}
+        onChange={setGroupId}
+      />
+      <Err text={err} />
     </Modal>
   );
 }

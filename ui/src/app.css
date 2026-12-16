@@ -75,3 +75,186 @@ body {
   background: transparent;
   color: inherit;
 }
+
+.key-copy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+  color: inherit;
+  transition: background 120ms ease, border-color 120ms ease;
+  max-width: 100%;
+}
+
+.key-copy-chip:hover {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.key-copy-chip .copy-icon {
+  opacity: 0.45;
+  font-size: 11px;
+  transition: opacity 120ms ease;
+}
+
+.key-copy-chip:hover .copy-icon {
+  opacity: 0.95;
+}
+
+.notion-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 0 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.notion-group-section {
+  margin-bottom: 14px;
+}
+
+.notion-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease;
+}
+
+.notion-group-header:hover {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.notion-group-count {
+  font-size: 12px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.notion-group-body {
+  margin-top: 6px;
+}
+
+.notion-group-row > td {
+  background: color-mix(in srgb, currentColor 4.5%, transparent) !important;
+  border-top: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+  padding-top: 7px !important;
+  padding-bottom: 7px !important;
+}
+
+.notion-group-row:hover > td {
+  background: color-mix(in srgb, currentColor 7.5%, transparent) !important;
+}
+
+.notion-group-row-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  user-select: none;
+  width: 100%;
+}
+
+.keys-auto-table .ant-table-cell {
+  vertical-align: middle;
+}
+
+.resizable-th {
+  position: relative;
+  background-clip: padding-box;
+}
+
+.col-resize-handle {
+  position: absolute;
+  right: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.col-resize-handle::after {
+  content: "";
+  width: 2px;
+  height: 60%;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.resizable-th:hover .col-resize-handle::after,
+.col-resize-handle:hover::after {
+  background: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.rule-builder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rule-suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.rule-suggest-chip:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-style: solid;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+
+@keyframes floatBarIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.floating-bulk-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 32px);
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  backdrop-filter: blur(12px);
+  animation: floatBarIn 140ms ease-out;
+}

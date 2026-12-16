@@ -7,8 +7,10 @@ import type {
   Catalog,
   Health,
   IssuedKey,
+  KeyGroup,
   KeyPayload,
   KeyRow,
+  Limit,
   Period,
   RequestsPage,
   TemplateItem,
@@ -72,6 +74,7 @@ interface ShellState {
   tab: TabKey;
   period: Period | "off";
   keys: KeyRow[];
+  keyGroups: KeyGroup[];
   templates: TemplateItem[];
   catalog: Catalog;
   health: Health | null;
@@ -90,6 +93,10 @@ interface ShellState {
   keyOpen: boolean;
   batchOpen: boolean;
   batchTemplateId: string | null;
+  groupsOpen: boolean;
+  bulkLimitsIds: string[] | null;
+  bulkTemplateIds: string[] | null;
+  bulkGroupIds: string[] | null;
   issued: IssuedKey[] | null;
   detail: KeyRow | null;
   tplDialog: { template: TemplateItem | null } | null;
@@ -112,6 +119,14 @@ interface ShellState {
   closeKey(): void;
   openBatch(templateId?: string): void;
   closeBatch(): void;
+  openGroups(): void;
+  closeGroups(): void;
+  openBulkLimits(ids: string[]): void;
+  closeBulkLimits(): void;
+  openBulkTemplate(ids: string[]): void;
+  closeBulkTemplate(): void;
+  openBulkGroup(ids: string[]): void;
+  closeBulkGroup(): void;
   openDetail(key: KeyRow): void;
   closeDetail(): void;
   openTemplate(template?: TemplateItem | null): void;
@@ -134,6 +149,12 @@ interface ShellState {
   createKey(body: KeyPayload): Promise<void>;
   batchKeys(body: BatchPayload): Promise<void>;
   bulkAction(action: "off" | "on" | "delete", ids: string[]): Promise<void>;
+  bulkSetLimits(ids: string[], limits: Limit[]): Promise<void>;
+  bulkApplyTemplate(ids: string[], templateId: string): Promise<void>;
+  bulkAssignGroup(ids: string[], groupId: string): Promise<void>;
+  saveGroup(body: { id?: string; name: string; color: string; prefixes: string | string[]; note?: string }): Promise<void>;
+  deleteGroup(group: KeyGroup): Promise<void>;
+  clearExports(): Promise<void>;
   toggleKey(key: KeyRow): Promise<void>;
   saveDetail(body: KeyPayload): Promise<void>;
   rotateKey(): Promise<void>;
@@ -159,6 +180,7 @@ export const useShell = create<ShellState>((set, get) => ({
   tab: "keys",
   period: "today",
   keys: [],
+  keyGroups: [],
   templates: [],
   catalog: EMPTY_CATALOG,
   health: null,
@@ -174,6 +196,10 @@ export const useShell = create<ShellState>((set, get) => ({
   keyOpen: false,
   batchOpen: false,
   batchTemplateId: null,
+  groupsOpen: false,
+  bulkLimitsIds: null,
+  bulkTemplateIds: null,
+  bulkGroupIds: null,
   issued: null,
   detail: null,
   tplDialog: null,
@@ -207,11 +233,12 @@ export const useShell = create<ShellState>((set, get) => ({
     const p = period ?? get().period;
     set({ loading: true });
     try {
-      const data = await api<{ keys: KeyRow[]; warning?: string; usageOk?: boolean }>(
+      const data = await api<{ keys: KeyRow[]; groups?: KeyGroup[]; warning?: string; usageOk?: boolean }>(
         `api/keys?usage=${encodeURIComponent(p)}`,
       );
       set({
         keys: data.keys || [],
+        ...(Array.isArray(data.groups) ? { keyGroups: data.groups } : {}),
         warning: data.warning || "",
         keysError: "",
         keysLoaded: true,
@@ -258,6 +285,14 @@ export const useShell = create<ShellState>((set, get) => ({
   closeKey: () => set({ keyOpen: false }),
   openBatch: (templateId) => set({ batchOpen: true, batchTemplateId: templateId || null }),
   closeBatch: () => set({ batchOpen: false, batchTemplateId: null }),
+  openGroups: () => set({ groupsOpen: true }),
+  closeGroups: () => set({ groupsOpen: false }),
+  openBulkLimits: (ids) => set({ bulkLimitsIds: ids }),
+  closeBulkLimits: () => set({ bulkLimitsIds: null }),
+  openBulkTemplate: (ids) => set({ bulkTemplateIds: ids }),
+  closeBulkTemplate: () => set({ bulkTemplateIds: null }),
+  openBulkGroup: (ids) => set({ bulkGroupIds: ids }),
+  closeBulkGroup: () => set({ bulkGroupIds: null }),
   openDetail: (detail) => set({ detail }),
   closeDetail: () => set({ detail: null }),
   openTemplate: (template = null) => set({ tplDialog: { template } }),
@@ -287,6 +322,18 @@ export const useShell = create<ShellState>((set, get) => ({
   saveExport: async (body) => {
     const data = await api<{ path: string }>("api/export", { method: "POST", body });
     set({ exportPath: data.path });
+    void get().refreshHealth();
+  },
+
+  clearExports: async () => {
+    if (!(await get().ask("清空所有已导出的 CSV 文件（含明文密钥导出）？", "清空导出文件"))) return;
+    try {
+      const data = await api<{ removed: number }>("api/exports", { method: "DELETE" });
+      await get().refreshHealth();
+      get().notify.success(`已清空 ${data.removed || 0} 个导出文件`);
+    } catch (err) {
+      get().notify.error(messageOf(err));
+    }
   },
 
   exportKeys: async () => {
@@ -323,6 +370,57 @@ export const useShell = create<ShellState>((set, get) => ({
     set({ batchOpen: false, ...(data.keys?.length ? { issued: data.keys } : {}) });
     await get().refreshKeys();
     get().notify.success(`创建成功：${data.keys?.length || 0} 把`);
+  },
+
+  bulkSetLimits: async (ids, limits) => {
+    const data = await api<{ succeeded: string[]; skipped: { id: string }[] }>("api/keys/bulk", {
+      method: "POST",
+      body: { action: "limits", ids, limits },
+    });
+    set({ bulkLimitsIds: null });
+    await get().refreshKeys();
+    get().notify.success(`已更新 ${data.succeeded?.length || 0} 把 key 的限额`);
+  },
+
+  bulkApplyTemplate: async (ids, templateId) => {
+    const data = await api<{ succeeded: string[]; failed: { id: string; message: string }[] }>("api/keys/bulk", {
+      method: "POST",
+      body: { action: "template", ids, templateId },
+    });
+    set({ bulkTemplateIds: null });
+    await get().refreshKeys();
+    if (data.failed?.length) {
+      get().notify.error(`已应用 ${data.succeeded?.length || 0} 把，失败 ${data.failed.length} 把`);
+    } else {
+      get().notify.success(`已为 ${data.succeeded?.length || 0} 把 key 套用模板`);
+    }
+  },
+
+  bulkAssignGroup: async (ids, groupId) => {
+    const data = await api<{ succeeded: string[] }>("api/keys/bulk", {
+      method: "POST",
+      body: { action: "group", ids, groupId },
+    });
+    set({ bulkGroupIds: null });
+    await get().refreshKeys();
+    get().notify.success(`已更新 ${data.succeeded?.length || 0} 把 key 的分组`);
+  },
+
+  saveGroup: async (body) => {
+    await api("api/groups", { method: "POST", body });
+    await get().refreshKeys();
+    get().notify.success("分组已保存");
+  },
+
+  deleteGroup: async (group) => {
+    if (!(await get().ask(`删除分组「${group.name}」？不会删除里面的 key，只会清除分组归属。`, "删除分组"))) return;
+    try {
+      await api(`api/groups/${group.id}`, { method: "DELETE" });
+      await get().refreshKeys();
+      get().notify.success("分组已删除");
+    } catch (err) {
+      get().notify.error(messageOf(err));
+    }
   },
 
   bulkAction: async (action, ids) => {
