@@ -58,6 +58,15 @@ export interface BudgetInfo {
   binding?: BudgetStatus | null;
 }
 
+export interface KeyGroup {
+  id: string;
+  name: string;
+  color: string;
+  prefixes: string[];
+  note?: string;
+  updatedAt?: string;
+}
+
 export interface KeyRow {
   id: string;
   name: string;
@@ -76,6 +85,21 @@ export interface KeyRow {
   limits: Limit[];
   usage?: KeyUsage;
   budget?: BudgetInfo | null;
+  groupId?: string;
+  groupName?: string;
+  groupColor?: string;
+  manualGroupId?: string;
+  autoGrouped?: boolean;
+  tags?: string[];
+  note?: string;
+  concurrency?: number;
+  sessions?: number;
+  tier?: string;
+  routing?: string;
+  redact?: boolean | string;
+  mcp?: string[];
+  admin?: string;
+  kinds?: string | boolean;
 }
 
 export interface Template {
@@ -118,6 +142,10 @@ export interface Health {
   keysError?: string;
   writable?: boolean;
   backupsDir?: string;
+  exportsCount?: number;
+  allowSecretCopy?: boolean;
+  publicUrl?: string;
+  meUrl?: string;
   cli?: { ok: boolean; path?: string };
   gateway?: { ok: boolean; models?: number; error?: string };
 }
@@ -175,6 +203,9 @@ export interface KeyPayload {
   quotas?: boolean;
   issues?: boolean;
   off?: boolean;
+  groupId?: string;
+  tags?: string[] | string;
+  note?: string;
 }
 
 export interface BatchPayload {
